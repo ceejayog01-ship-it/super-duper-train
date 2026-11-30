@@ -5,7 +5,7 @@ import { Selectors } from '../config/selectors';
 import { findFirstVisible, safeClick, screenshotOnFailure, sleep } from './utils';
 import { Policy } from './policy';
 import { readMargin, waitForSymbol, searchAndSelectSymbol } from './account';
-import { readOpenPositions, findPositionRows, ticketStillOpen } from './positions';
+import { readOpenPositions, ticketStillOpen } from './positions';
 
 /**
  * Guarded demo-only manual-close order: a one-off connectivity/execution test, separate from the strategy contract
@@ -356,27 +356,22 @@ export async function runDummyOrder(page: Page, policy: Policy, req: OrderReques
     rep.outcome = 'executed_confirmed';
 
     if (req.closeAfter) {
-      await safeClick(page, Selectors.trading.tradeTab, 'Trade tab', 4000).catch(() => false);
-      let closed = false;
-      for (const f of page.frames()) {
-        const rows = f.locator('tr, [role="row"]').filter({ hasText: new RegExp(`${req.symbol}.*${req.side}|${req.side}.*${req.symbol}`, 'i') });
-        const n = await rows.count().catch(() => 0);
-        if (n === 0) continue;
-        if (n !== 1) { st('close_position_row', false, `${n} matching rows - refusing to guess`); break; }
-        await rows.first().click({ button: 'right', timeout: 5000 }).catch(() => {});
-        if (await safeClick(page, Selectors.order.closeMenuItem, 'Close position menu item', 5000)) {
-          await safeClick(page, Selectors.order.closeConfirm, 'Close confirmation', 4000).catch(() => false);
-          closed = true;
-        }
-        break;
+      // Legacy single-order close also uses the same verified row-tap -> Close
+      // path. Identify only a newly opened ticket; never use right-click or X.
+      const baselineTickets = new Set(existingPositions.map(p => p.ticket).filter((t): t is string => Boolean(t)));
+      const current = await readOpenPositions(page, req.symbol);
+      const opened = current.find(p => p.ticket && !baselineTickets.has(p.ticket) && p.side === req.side && Math.abs(p.lots - req.lots) < 0.001);
+      if (opened?.ticket) {
+        const result = await closeSpecificTickets(page, [opened.ticket], 30000);
+        rep.closed_confirmed = result.closed === 1;
+        rep.margin_after_close = await readMargin(page);
+        st('position_closed_by_ticket', rep.closed_confirmed, result.details.join('; '));
+      } else {
+        rep.closed_confirmed = false;
+        st('close_attempted', false, 'new position ticket could not be identified; no close action taken');
       }
-      if (closed) {
-        rep.margin_after_close = await pollMargin(page, m => m <= before + EPS, 20000);
-        rep.closed_confirmed = rep.margin_after_close !== null && rep.margin_after_close <= before + EPS;
-        st('position_closed_by_margin', rep.closed_confirmed, `margin ${rep.margin_after_close}`);
-      } else { rep.closed_confirmed = false; st('close_attempted', false, 'could not close via UI'); }
       await screenshotOnFailure(page, 'order-after-close');
-      if (!rep.closed_confirmed) rep.outcome = 'executed_confirmed_close_failed';   // CLOSE THE DUMMY POSITION MANUALLY
+      if (!rep.closed_confirmed) rep.outcome = 'executed_confirmed_close_failed';
     }
     return rep;
   } catch (e) {
@@ -395,12 +390,9 @@ export async function runDummyOrder(page: Page, policy: Policy, req: OrderReques
 
 
 /**
- * Close every open position for the given symbol (demo only).
- * Used after the paired orders have been held for a short period.
- */
-/**
- * Close only the specified position tickets and verify each ticket disappears.
- * This avoids touching unrelated positions that were already open.
+ * Close only the specified tickets using the verified Headway interaction:
+ * tap the exact trade row, then tap its Close option. No right-click, X-icon,
+ * chart button, or generic BUY/SELL control is used.
  */
 export async function closeSpecificTickets(page: Page, tickets: string[], timeoutMs = 90000): Promise<{
   attempted: number;
@@ -412,9 +404,7 @@ export async function closeSpecificTickets(page: Page, tickets: string[], timeou
   let attempted = 0;
   let closed = 0;
   const endAt = Date.now() + timeoutMs;
-
-  // Do not click generic dialog buttons or press Escape during closing: a trading
-  // disclaimer must remain untouched and be reported for manual review.
+  details.push('close_method=tap_trade_row_then_tap_Close');
   details.push(`target_tickets=${uniqueTickets.join(',') || 'none'}`);
 
   for (const ticket of uniqueTickets) {
@@ -422,27 +412,40 @@ export async function closeSpecificTickets(page: Page, tickets: string[], timeou
       details.push(`timeout before ticket=${ticket}`);
       break;
     }
+    if (await stopForOneClickDisclaimer(page, ticket, details)) break;
+
     if (!(await ticketStillOpen(page, ticket))) {
-      details.push(`already absent ticket=${ticket}`);
+      details.push(`already_absent ticket=${ticket}`);
       closed += 1;
       continue;
     }
 
     attempted += 1;
+    const clicked = await tapRowThenTapClose(page, ticket, details);
     if (await stopForOneClickDisclaimer(page, ticket, details)) break;
-    const clicked = await closeOneTicket(page, ticket, details);
-    if (await stopForOneClickDisclaimer(page, ticket, details)) break;
-    await sleep(1000);
 
-    const gone = !(await ticketStillOpen(page, ticket));
+    // A click is not proof of closure. Only disappearance of this exact ticket
+    // from the open positions table counts as success.
+    const verifyUntil = Math.min(endAt, Date.now() + 12000);
+    let gone = false;
+    while (Date.now() < verifyUntil) {
+      if (await stopForOneClickDisclaimer(page, ticket, details)) break;
+      if (!(await ticketStillOpen(page, ticket))) {
+        gone = true;
+        break;
+      }
+      await sleep(500);
+    }
+
     if (clicked && gone) {
       closed += 1;
       details.push(`VERIFIED closed ticket=${ticket}`);
       await screenshotOnFailure(page, `closed-${ticket}`);
     } else {
-      details.push(`UNVERIFIED close ticket=${ticket} clicked=${clicked} still_open=${!gone}`);
+      details.push(`UNVERIFIED close ticket=${ticket} row_and_Close_clicked=${clicked} still_open=${!gone}`);
       await screenshotOnFailure(page, `close-failed-${ticket}`);
-      await page.keyboard.press('Escape').catch(() => {});
+      // Stop safely; never fall back to a different close mechanism.
+      break;
     }
   }
 
@@ -451,112 +454,10 @@ export async function closeSpecificTickets(page: Page, tickets: string[], timeou
   return { attempted, closed, details };
 }
 
-/**
- * Close every open position for the given symbol (demo only).
- * Uses the positions table at the bottom of the Headway web terminal.
- */
-/**
- * Close every open position for the given symbol (demo only).
- * Success is measured by ticket disappearing or margin falling - not by a click alone.
- */
-export async function closeAllSymbolPositions(page: Page, symbol: string, timeoutMs = 120000): Promise<{
-  attempted: number;
-  closed: number;
-  details: string[];
-}> {
-  const details: string[] = [];
-  let attempted = 0;
-  let closed = 0;
-  const endAt = Date.now() + timeoutMs;
-
-  if (await detectOneClickDisclaimer(page)) {
-    details.push('ONE_CLICK_TRADING_DISCLAIMER present before close-all; aborted without accepting');
-    await screenshotOnFailure(page, 'one-click-disclaimer-before-close-all');
-    return { attempted, closed, details };
-  }
-  await screenshotOnFailure(page, 'before-close-all');
-
-  const marginBefore = await readMargin(page);
-  details.push(`margin_before_close=${marginBefore}`);
-
-  // Track tickets we already successfully closed
-  const closedTickets = new Set<string>();
-
-  while (Date.now() < endAt) {
-    const positions = await readOpenPositions(page, symbol);
-    const open = positions.filter(p => p.ticket && !closedTickets.has(p.ticket!));
-    details.push(`scan: open_tickets=${open.map(p => p.ticket).join(',') || 'none'} parsed=${positions.length}`);
-
-    if (open.length === 0) {
-      const m = await readMargin(page);
-      if (m !== null && marginBefore !== null && m > 1 && m >= marginBefore - 0.5 && Date.now() < endAt - 8000) {
-        details.push(`parser empty but margin still ${m}; retry...`);
-        await sleep(1500);
-        continue;
-      }
-      details.push('no open positions remaining');
-      break;
-    }
-
-    let closedOne = false;
-    for (const pos of open) {
-      const ticket = pos.ticket!;
-      attempted += 1;
-      details.push(`attempt ticket=${ticket} side=${pos.side} lots=${pos.lots}`);
-
-      if (await stopForOneClickDisclaimer(page, ticket, details)) break;
-      const ok = await closeOneTicket(page, ticket, details);
-      if (await stopForOneClickDisclaimer(page, ticket, details)) break;
-      await sleep(1200);
-
-      // Verify: ticket gone OR margin dropped meaningfully
-      const stillThere = await ticketStillOpen(page, ticket);
-      const mAfter = await readMargin(page);
-      const marginDropped =
-        marginBefore !== null && mAfter !== null && mAfter < marginBefore - 1;
-
-      if (!stillThere || marginDropped) {
-        closed += 1;
-        closedOne = true;
-        closedTickets.add(ticket);
-        details.push(
-          `VERIFIED close ticket=${ticket} stillThere=${stillThere} margin=${mAfter}`
-        );
-        await screenshotOnFailure(page, `closed-${ticket}`);
-        break; // rescan
-      }
-
-      details.push(
-        `click did not remove ticket=${ticket} stillThere=${stillThere} margin=${mAfter}`
-      );
-      await screenshotOnFailure(page, `close-failed-${ticket}`);
-      await page.keyboard.press('Escape').catch(() => {});
-    }
-
-    if (!closedOne) {
-      details.push('no ticket verified closed this pass; stopping');
-      break;
-    }
-  }
-
-  const marginAfter = await readMargin(page);
-  details.push(`margin_after_close=${marginAfter}`);
-  await screenshotOnFailure(page, 'after-close-all');
-  return { attempted, closed, details };
-}
-
-/**
- * Open the position by ticket and press a real Close control (not OK/Done).
- */
-/**
- * Headway shows an X on the selected position row (right edge of the Trade table).
- * Flow: select row by ticket -> click X -> confirm Close by Market if a dialog appears.
- */
-async function closeOneTicket(page: Page, ticket: string, details: string[]): Promise<boolean> {
+/** Tap the exact position row, then tap the Close option exposed by that row. */
+async function tapRowThenTapClose(page: Page, ticket: string, details: string[]): Promise<boolean> {
   if (await stopForOneClickDisclaimer(page, ticket, details)) return false;
 
-  // Find the exact ticket cell and right-click only its containing position row.
-  // Never fall back to generic BUY/SELL/chart buttons or an unrelated close icon.
   for (const frame of page.frames()) {
     const ticketCell = frame.getByText(ticket, { exact: true }).first();
     if (!(await ticketCell.isVisible({ timeout: 500 }).catch(() => false))) continue;
@@ -569,52 +470,78 @@ async function closeOneTicket(page: Page, ticket: string, details: string[]): Pr
     }
     if (!(await row.isVisible({ timeout: 400 }).catch(() => false))) continue;
 
-    const rowText = await row.innerText({ timeout: 1000 }).catch(() => '');
+    const rowText = (await row.innerText({ timeout: 1000 }).catch(() => '')).replace(/\s+/g, ' ').trim();
     if (!rowText.includes(ticket)) continue;
-    details.push(`ticket_row_found ticket=${ticket} row_text=${rowText.replace(/\s+/g, ' ').slice(0, 240)}`);
+    details.push(`ticket_row_found ticket=${ticket} row_text=${rowText.slice(0, 220)}`);
 
-    await row.click({ button: 'right', timeout: 3000 }).catch(() => {});
-    await sleep(350);
+    // Ordinary left/tap click: this matches the manual interaction the user verified.
+    await row.click({ timeout: 4000 });
+    details.push(`trade_row_tapped ticket=${ticket}`);
+    await sleep(500);
     if (await stopForOneClickDisclaimer(page, ticket, details)) return false;
 
-    // Select only the explicit Close Position command from the context menu.
-    let closeItem: import('playwright').Locator | null = null;
-    for (const selector of ['[role="menuitem"]', '[role="option"]', 'button', 'text=/^Close Position$/i']) {
-      const candidates = frame.locator(selector);
-      const count = await candidates.count().catch(() => 0);
-      for (let i = 0; i < Math.min(count, 30); i++) {
-        const candidate = candidates.nth(i);
-        const label = (await candidate.innerText({ timeout: 250 }).catch(() => '')).trim();
-        const aria = (await candidate.getAttribute('aria-label').catch(() => null)) || '';
-        if (/^close position$/i.test(label) || /^close position$/i.test(aria)) {
-          if (await candidate.isVisible().catch(() => false)) { closeItem = candidate; break; }
-        }
+    // Search only within visible options/menu/dialog surfaces opened by the row.
+    const surfaceSelectors = [
+      '[role="menu"]', '[role="dialog"]', '[role="listbox"]',
+      '[class*="context" i]', '[class*="popup" i]', '[class*="menu" i]',
+      '[class*="option" i]', '[class*="action" i]', '[class*="dropdown" i]',
+      '[class*="popover" i]', '[class*="overlay" i]', '[data-state="open"]', '[aria-expanded="true"]'
+    ];
+    const surfaces: import('playwright').Locator[] = [];
+    for (const selector of surfaceSelectors) {
+      const locs = frame.locator(selector);
+      const count = await locs.count().catch(() => 0);
+      for (let i = 0; i < Math.min(count, 20); i++) {
+        const loc = locs.nth(i);
+        if (await loc.isVisible().catch(() => false)) surfaces.push(loc);
       }
-      if (closeItem) break;
     }
 
-    if (!closeItem) {
-      details.push(`context_menu_close_position_not_found ticket=${ticket}`);
-      await screenshotOnFailure(page, `close-menu-not-found-${ticket}`);
+    let closeAction: import('playwright').Locator | null = null;
+    for (const surface of surfaces) {
+      const candidates = surface.locator('[role="menuitem"], [role="button"], button, a, li, [tabindex]');
+      const count = await candidates.count().catch(() => 0);
+      for (let i = 0; i < Math.min(count, 40); i++) {
+        const candidate = candidates.nth(i);
+        const label = (await candidate.innerText({ timeout: 250 }).catch(() => '')).replace(/\s+/g, ' ').trim();
+        const aria = (await candidate.getAttribute('aria-label').catch(() => null)) || '';
+        const title = (await candidate.getAttribute('title').catch(() => null)) || '';
+        if (/^close$/i.test(label) || /^close$/i.test(aria) || /^close$/i.test(title)) {
+          if (await candidate.isVisible().catch(() => false)) {
+            closeAction = candidate;
+            break;
+          }
+        }
+      }
+      if (closeAction) break;
+      const exactText = surface.getByText('Close', { exact: true }).first();
+      if (await exactText.isVisible().catch(() => false)) {
+        closeAction = exactText;
+        break;
+      }
+    }
+
+    if (!closeAction) {
+      details.push(`row_tapped_but_Close_option_not_found ticket=${ticket}`);
+      await screenshotOnFailure(page, `close-option-not-found-${ticket}`);
       return false;
     }
 
-    await closeItem.click({ timeout: 3000 });
-    await sleep(400);
+    await closeAction.click({ timeout: 4000 });
+    details.push(`Close_option_tapped ticket=${ticket}`);
+    await sleep(500);
     if (await stopForOneClickDisclaimer(page, ticket, details)) return false;
 
-    // If a confirmation is shown, click only an explicit market-close action.
+    // If a second confirmation appears, accept only an explicit close action.
     const confirm = await findFirstVisible(page, [
       'button:has-text("Close by Market")',
       '[role="button"]:has-text("Close by Market")',
       'button:has-text("Confirm Close")',
-      '[role="button"]:has-text("Confirm Close")',
-    ], 1800);
+      '[role="button"]:has-text("Confirm Close")'
+    ], 1200);
     if (confirm) {
       await confirm.click({ timeout: 3000 });
-      details.push(`explicit_close_confirmation_clicked ticket=${ticket}`);
-    } else {
-      details.push(`context_close_position_selected ticket=${ticket}; no separate confirmation detected`);
+      details.push(`explicit_close_confirmation_tapped ticket=${ticket}`);
     }
     return true;
   }
