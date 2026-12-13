@@ -1,0 +1,35 @@
+name: Headway Demo - Save page HTML
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: headway-mt5-web-automation
+    env:
+      ACCOUNT_MODE: demo
+      WEB_TERMINAL_URL: https://hw.online/webterminal/mt5-demo/
+      HEADLESS: "true"
+      MT5_LOGIN: ${{ secrets.MT5_LOGIN }}
+      MT5_PASSWORD: ${{ secrets.MT5_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          npx ts-node src/dump-dom.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: headway-page-html
+          path: headway-mt5-web-automation/artifacts/dom/
+          retention-days: 1
