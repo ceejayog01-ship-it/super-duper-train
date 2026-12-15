@@ -1,0 +1,163 @@
+name: Extract and Install Trading Project at Repository Root
+
+on:
+  workflow_dispatch:
+
+  push:
+    paths:
+      - "yahoo-finance-headway-both-strategies-auto-demo-2026-12-15.zip"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.REPO_WORKFLOW_TOKEN }}
+
+      - name: Locate ZIP file
+        id: locate
+        run: |
+          ZIP="yahoo-finance-headway-both-strategies-auto-demo-2026-12-15.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "::error::Project ZIP not found: $ZIP"
+            ls -lah
+            exit 1
+          fi
+
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Validate ZIP
+        run: |
+          unzip -tq "${{ steps.locate.outputs.zip }}"
+
+      - name: Extract project
+        run: |
+          mkdir -p /tmp/project-extract
+
+          unzip -oq "${{ steps.locate.outputs.zip }}" \
+            -d /tmp/project-extract
+
+          echo "Extracted structure:"
+          find /tmp/project-extract -maxdepth 3 -type f | head -150
+
+      - name: Locate project root
+        id: project
+        run: |
+          if [ -f "/tmp/project-extract/package.json" ]; then
+            PROJECT="/tmp/project-extract"
+          else
+            PACKAGE=$(find /tmp/project-extract \
+              -name package.json -type f | head -1)
+
+            if [ -z "$PACKAGE" ]; then
+              echo "::error::package.json not found"
+              exit 1
+            fi
+
+            PROJECT=$(dirname "$PACKAGE")
+          fi
+
+          echo "path=$PROJECT" >> "$GITHUB_OUTPUT"
+
+      - name: Install project into repository root
+        run: |
+          PROJECT="${{ steps.project.outputs.path }}"
+
+          rsync -a \
+            --exclude='.git/' \
+            --exclude='node_modules/' \
+            --exclude='__pycache__/' \
+            "$PROJECT/" ./
+
+          echo "Installed repository structure:"
+          ls -la
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install npm dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          elif [ -f package.json ]; then
+            npm install
+          fi
+
+      - name: Install Python dependencies
+        run: |
+          if [ -f requirements.txt ]; then
+            python -m pip install --upgrade pip
+            pip install -r requirements.txt
+          fi
+
+      - name: Build TypeScript
+        run: |
+          if npm run | grep -q "build"; then
+            npm run build
+          else
+            echo "No build script configured."
+          fi
+
+      - name: Run tests
+        run: |
+          if npm run | grep -q "test"; then
+            npm test -- --runInBand
+          else
+            echo "No test script configured."
+          fi
+
+      - name: Commit and push installation
+        env:
+          GH_TOKEN: ${{ secrets.REPO_WORKFLOW_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "No changes detected."
+          else
+            git commit -m "Install trading project at repository root"
+            git push origin HEAD
+          fi
+
+      - name: Verify installation
+        run: |
+          echo "Current branch:"
+          git branch --show-current
+
+          echo "Latest commit:"
+          git log -1 --oneline
+
+          echo "Installed files:"
+          ls -lah
+
+          test -f package.json || {
+            echo "::error::package.json missing"
+            exit 1
+          }
+
+          test -d .github/workflows || {
+            echo "::error::GitHub workflows missing"
+            exit 1
+          }
+
+          echo "Installation verification completed."
