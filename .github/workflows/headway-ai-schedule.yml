@@ -1,116 +1,199 @@
-name: Yahoo Finance Dual-Strategy Headway Demo Trader
+name: Replace Repository With New Yahoo Headway Project
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '1,31 * * * 1-5' # M30 cycle, UTC, weekdays
 
-concurrency:
-  group: yahoo-headway-dual-strategy-demo
-  cancel-in-progress: false
+  push:
+    paths:
+      - "yahoo-headway-dual-strategy-generated-2026-12-20.zip"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  trading-cycle:
+  replace:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      ACCOUNT_MODE: demo
-      WEB_TERMINAL_URL: https://hw.online/webterminal/mt5-demo/
-      HEADLESS: 'true'
-      MT5_LOGIN: ${{ secrets.MT5_LOGIN }}
-      MT5_PASSWORD: ${{ secrets.MT5_PASSWORD }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
-      AI_AUTO_EXECUTE: 'true'
-      ALLOW_ORDERS: 'yes'
-      AI_SYMBOLS: ${{ vars.AI_SYMBOLS || 'EURUSD,GBPUSD,GBPJPY,USDCHF,XAUUSD' }}
-      YAHOO_TICKER_MAP_JSON: ${{ vars.YAHOO_TICKER_MAP_JSON }}
-      QUOTE_MAX_AGE_MS: '2100000'
-      SQUEEZE_ENABLED: 'true'
-      SQUEEZE_AUTO_EXECUTE: 'true'
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.REPO_WORKFLOW_TOKEN }}
 
-      - name: Set up Node.js
+      - name: Locate ZIP
+        id: locate
+        run: |
+          ZIP="yahoo-headway-dual-strategy-generated-2026-12-20.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "::error::Project ZIP not found."
+            exit 1
+          fi
+
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Validate ZIP
+        run: |
+          set -euo pipefail
+          unzip -tq "${{ steps.locate.outputs.zip }}"
+
+      - name: Extract new project
+        run: |
+          set -euo pipefail
+
+          mkdir -p /tmp/new-project
+
+          unzip -oq "${{ steps.locate.outputs.zip }}" \
+            -d /tmp/new-project
+
+      - name: Locate project root
+        id: project
+        run: |
+          set -euo pipefail
+
+          ROOT="/tmp/new-project"
+
+          if [ -f "$ROOT/package.json" ]; then
+            PROJECT="$ROOT"
+          else
+            PACKAGE=$(find "$ROOT" \
+              -name package.json \
+              -type f | head -1)
+
+            if [ -z "$PACKAGE" ]; then
+              echo "::error::package.json not found."
+              exit 1
+            fi
+
+            PROJECT=$(dirname "$PACKAGE")
+          fi
+
+          echo "path=$PROJECT" >> "$GITHUB_OUTPUT"
+
+      - name: Verify required project files
+        run: |
+          set -euo pipefail
+
+          PROJECT="${{ steps.project.outputs.path }}"
+
+          test -f "$PROJECT/package.json"
+          test -f "$PROJECT/package-lock.json"
+          test -d "$PROJECT/src"
+          test -d "$PROJECT/test"
+          test -d "$PROJECT/.github/workflows"
+
+          echo "New project structure verified."
+
+      - name: Delete previous repository contents
+        run: |
+          set -euo pipefail
+
+          echo "Removing previous repository files..."
+
+          find . -mindepth 1 -maxdepth 1 \
+            ! -name '.git' \
+            -exec rm -rf -- {} +
+
+          echo "Previous repository contents deleted."
+
+      - name: Install complete new project
+        run: |
+          set -euo pipefail
+
+          PROJECT="${{ steps.project.outputs.path }}"
+
+          rsync -a "$PROJECT/" ./
+
+          echo "New project installed."
+
+          ls -lah
+
+      - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: "22"
           cache: npm
           cache-dependency-path: package-lock.json
 
-      - name: Set up Python
+      - name: Install Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-          cache: pip
-          cache-dependency-path: requirements-yahoo.txt
+          python-version: "3.11"
 
-      - name: Restore Squeeze Momentum candle state
-        uses: actions/cache@v4
-        with:
-          path: artifacts/squeeze-state
-          key: squeeze-state-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            squeeze-state-${{ github.ref_name }}-
-
-      - name: Install dependencies and run checks
+      - name: Install npm dependencies
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
-          python -m pip install --disable-pip-version-check -r requirements-yahoo.txt
-          npm run build
-          npm test
-          npx playwright install --with-deps chromium
 
-      - name: Write runtime settings
-        env:
-          HW_ENV: ${{ vars.HW_ENV }}
+      - name: Install Python dependencies
         run: |
           set -euo pipefail
-          cp .env.example .env
-          if [ -n "${HW_ENV:-}" ]; then
-            printf '\n%s\n' "$HW_ENV" >> .env
+
+          if [ -f requirements-yahoo.txt ]; then
+            python -m pip install --upgrade pip
+            pip install -r requirements-yahoo.txt
           fi
 
-      - name: Run OpenRouter strategy using Yahoo Finance data
-        shell: bash
+      - name: Build TypeScript
         run: |
-          set -uo pipefail
-          status=0
-          IFS=',' read -ra symbols <<< "$AI_SYMBOLS"
-          for raw in "${symbols[@]}"; do
-            symbol="$(printf '%s' "$raw" | xargs | tr '[:lower:]' '[:upper:]')"
-            [ -n "$symbol" ] || continue
-            echo "=== OpenRouter + Yahoo Finance: $symbol M30 ==="
-            ORDER_SYMBOLS="$symbol" npm run ai:yahoo-validate -- --symbol "$symbol" --timeframe M30 || status=$?
-          done
-          exit "$status"
+          set -euo pipefail
+          npm run build
 
-      - name: Run independent Squeeze Momentum strategy
-        if: ${{ !cancelled() && env.SQUEEZE_ENABLED == 'true' }}
-        shell: bash
+      - name: Run automated tests
         run: |
-          set -uo pipefail
-          status=0
-          IFS=',' read -ra symbols <<< "$AI_SYMBOLS"
-          for raw in "${symbols[@]}"; do
-            symbol="$(printf '%s' "$raw" | xargs | tr '[:lower:]' '[:upper:]')"
-            [ -n "$symbol" ] || continue
-            echo "=== Independent Squeeze Momentum: $symbol M30 ==="
-            npm run squeeze:analyze -- --symbol "$symbol" --timeframe M30 || status=$?
-          done
-          exit "$status"
+          set -euo pipefail
+          npm test
 
-      - name: Upload analysis, execution and diagnostic artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: yahoo-headway-dual-strategy-${{ github.run_id }}
-          path: artifacts/
-          retention-days: 14
-          if-no-files-found: warn
+      - name: Install Playwright Chromium
+        run: |
+          set -euo pipefail
+          npx playwright install --with-deps chromium
+
+      - name: Run DOM tests
+        run: |
+          set -euo pipefail
+          npm run test:dom
+
+      - name: Verify installation
+        run: |
+          set -euo pipefail
+
+          test -f package.json
+          test -d src
+          test -d test
+          test -d .github/workflows
+
+          echo "New repository structure verified."
+
+      - name: Commit and push replacement
+        env:
+          GH_TOKEN: ${{ secrets.REPO_WORKFLOW_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "No changes detected."
+          else
+            git commit -m \
+              "Replace repository with updated Yahoo Headway dual-strategy project"
+
+            git push origin HEAD
+          fi
+
+      - name: Final report
+        run: |
+          echo "=================================="
+          echo "REPOSITORY REPLACEMENT COMPLETE"
+          echo "=================================="
+
+          git log -1 --oneline
+          git status --short
+          git ls-files
