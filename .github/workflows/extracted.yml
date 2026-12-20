@@ -1,4 +1,4 @@
-name: Extract and Install Cleaned Yahoo Headway Project
+toname: Extract and Install Cleaned Yahoo Headway Project
 
 on:
   workflow_dispatch:
