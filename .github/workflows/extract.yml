@@ -1,0 +1,74 @@
+name: Install TypeScript Fix Without Deleting Repository
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  install-update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.REPO_WORKFLOW_TOKEN }}
+
+      - name: Extract update ZIP
+        run: |
+          ZIP="yahoo-headway-dual-strategy-typescript-fix-update-2026-12-20.zip"
+
+          test -f "$ZIP" || {
+            echo "Update ZIP not found"
+            exit 1
+          }
+
+          unzip -t "$ZIP"
+          mkdir -p /tmp/patch
+          unzip -q "$ZIP" -d /tmp/patch
+
+      - name: Verify corrected files
+        run: |
+          test -f /tmp/patch/src/headway-live-analysis.ts
+          test -f /tmp/patch/src/headwayTradingPipeline.ts
+
+      - name: Install corrected files
+        run: |
+          mkdir -p src
+
+          cp /tmp/patch/src/headway-live-analysis.ts \
+             src/headway-live-analysis.ts
+
+          cp /tmp/patch/src/headwayTradingPipeline.ts \
+             src/headwayTradingPipeline.ts
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+      - name: Run DOM tests
+        run: npm run test:dom
+
+      - name: Commit update
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add src/headway-live-analysis.ts \
+                  src/headwayTradingPipeline.ts
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+
+          git commit -m "Fix Headway TypeScript execution contracts"
+          git push
