@@ -1,0 +1,86 @@
+name: Delete All Repository Contents
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  delete:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.REPO_WORKFLOW_TOKEN }}
+
+      - name: Display current repository contents
+        run: |
+          echo "Repository before deletion:"
+          ls -lah
+
+          echo "Tracked files:"
+          git ls-files
+
+      - name: Delete all repository contents
+        run: |
+          echo "Deleting all repository contents..."
+
+          # Delete every file and directory except Git metadata.
+          find . -mindepth 1 -maxdepth 1 \
+            ! -name '.git' \
+            -exec rm -rf -- {} +
+
+          echo "Repository contents deleted."
+
+      - name: Verify deletion
+        run: |
+          echo "Remaining repository contents:"
+
+          find . -mindepth 1 -maxdepth 2 \
+            ! -path './.git*' -print
+
+          REMAINING=$(find . -mindepth 1 -maxdepth 1 \
+            ! -name '.git' | wc -l)
+
+          if [ "$REMAINING" -ne 0 ]; then
+            echo "::error::Repository deletion incomplete."
+            exit 1
+          fi
+
+          echo "Deletion verification successful."
+
+      - name: Commit and push deletion
+        env:
+          GH_TOKEN: ${{ secrets.REPO_WORKFLOW_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "Repository is already empty."
+          else
+            git commit -m "Delete all repository contents"
+            git push origin HEAD
+          fi
+
+      - name: Final verification
+        run: |
+          echo "Latest commit:"
+          git log -1 --oneline
+
+          echo "Remaining files:"
+          git ls-files
+
+          if [ -n "$(git ls-files)" ]; then
+            echo "::error::Some tracked files remain."
+            exit 1
+          fi
+
+          echo "SUCCESS: All tracked repository contents deleted."
