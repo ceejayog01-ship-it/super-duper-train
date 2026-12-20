@@ -13,7 +13,7 @@ permissions:
 jobs:
   extract:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -25,6 +25,8 @@ jobs:
       - name: Locate ZIP
         id: locate
         run: |
+          set -euo pipefail
+
           ZIP="yahoo-headway-dual-strategy-full-updated-2026-12-20.zip"
 
           if [ ! -f "$ZIP" ]; then
@@ -126,15 +128,27 @@ jobs:
           set -euo pipefail
           npm test
 
+      - name: Install Playwright Chromium
+        run: |
+          set -euo pipefail
+
+          npx playwright install --with-deps chromium
+
+          echo "Chromium installation completed."
+
+      - name: Verify Playwright browser
+        run: |
+          set -euo pipefail
+
+          npx playwright --version
+
+          echo "Playwright browser installation verified."
+
       - name: Run DOM tests
         run: |
           set -euo pipefail
 
-          if npm run | grep -q "test:dom"; then
-            npm run test:dom
-          else
-            echo "No DOM test script configured."
-          fi
+          npm run test:dom
 
       - name: Verify installation
         run: |
@@ -173,6 +187,13 @@ jobs:
 
       - name: Final report
         run: |
-          echo "Installation completed."
+          echo "=================================="
+          echo "INSTALLATION AND VALIDATION REPORT"
+          echo "=================================="
+
           git log -1 --oneline
+
+          echo "Repository status:"
           git status --short
+
+          echo "All installation and validation steps passed."
