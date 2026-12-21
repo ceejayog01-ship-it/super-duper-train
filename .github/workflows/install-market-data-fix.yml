@@ -1,0 +1,93 @@
+name: Install Yahoo Headway Market Data Fix
+
+on:
+  workflow_dispatch:
+
+  push:
+    paths:
+      - "yahoo-headway-dual-strategy-market-data-contract-fix-2026-12-21.zip"
+      - ".github/workflows/install-market-data-fix.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  install-update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.REPO_WORKFLOW_TOKEN }}
+
+      - name: Validate update ZIP
+        run: |
+          ZIP="yahoo-headway-dual-strategy-market-data-contract-fix-2026-12-21.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: Update ZIP not found in repository root."
+            exit 1
+          fi
+
+          unzip -t "$ZIP"
+
+      - name: Extract update package
+        run: |
+          mkdir -p /tmp/yahoo-headway-update
+
+          unzip -q \
+            yahoo-headway-dual-strategy-market-data-contract-fix-2026-12-21.zip \
+            -d /tmp/yahoo-headway-update
+
+      - name: Verify update files
+        run: |
+          test -f /tmp/yahoo-headway-update/src/yahooMarketData.ts
+          test -f /tmp/yahoo-headway-update/scripts/yahoo_market_data.py
+
+      - name: Install corrected files
+        run: |
+          mkdir -p src scripts
+
+          cp /tmp/yahoo-headway-update/src/yahooMarketData.ts \
+             src/yahooMarketData.ts
+
+          cp /tmp/yahoo-headway-update/scripts/yahoo_market_data.py \
+             scripts/yahoo_market_data.py
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: TypeScript build
+        run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+      - name: Run DOM tests
+        run: npm run test:dom
+
+      - name: Commit corrected files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add \
+            src/yahooMarketData.ts \
+            scripts/yahoo_market_data.py
+
+          if git diff --cached --quiet; then
+            echo "No source changes detected."
+            exit 0
+          fi
+
+          git commit -m "Fix Yahoo Headway market data contract"
+
+          git push
