@@ -1,0 +1,67 @@
+name: Headway Demo Selector Discovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ACCOUNT_MODE: demo
+      WEB_TERMINAL_URL: https://hw.online/webterminal/mt5-demo/
+      HEADLESS: 'true'
+      MT5_LOGIN: ${{ secrets.MT5_LOGIN }}
+      MT5_PASSWORD: ${{ secrets.MT5_PASSWORD }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Verify required project files
+        run: |
+          set -euo pipefail
+          test -f package.json
+          test -f package-lock.json
+          test -f scripts/discover_headway_selectors.ts
+          test -f src/browser.ts
+          test -f src/login.ts
+
+      - name: Install dependencies and browser
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Verify demo credentials
+        run: |
+          set -euo pipefail
+          test -n "$MT5_LOGIN"
+          test -n "$MT5_PASSWORD"
+
+      - name: Build TypeScript and run regression tests
+        run: |
+          set -euo pipefail
+          npm run build
+          npm test
+
+      - name: Inspect authenticated Headway DOM (read-only)
+        run: npm run headway:discover-selectors
+
+      - name: Upload selector discovery report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: headway-selector-discovery-${{ github.run_id }}
+          path: artifacts/headway-selector-discovery/
+          retention-days: 14
+          if-no-files-found: warn
