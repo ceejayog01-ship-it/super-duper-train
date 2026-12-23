@@ -4,7 +4,7 @@
   "description": "Yahoo Finance market data with independent OpenRouter and deterministic Squeeze Momentum strategies; Headway demo execution only",
   "scripts": {
     "build": "tsc",
-    "test": "ts-node test/login-contract.test.ts && ts-node test/parsers.test.ts && ts-node test/order-guard.test.ts && ts-node test/no-market-data.test.ts && ts-node test/close-target.test.ts && ts-node test/signal-risk.test.ts && ts-node test/regressions.test.ts && ts-node test/ai-execution.test.ts",
+    "test": "ts-node test/login-contract.test.ts && ts-node test/parsers.test.ts && ts-node test/order-guard.test.ts && ts-node test/no-market-data.test.ts && ts-node test/close-target.test.ts && ts-node test/signal-risk.test.ts && ts-node test/regressions.test.ts && ts-node test/ai-execution.test.ts && ts-node test/selector-discovery-guard.test.ts",
     "test:dom": "ts-node test/adapters.dom.test.ts",
     "install-browsers": "npx playwright install chromium",
     "ai:headway-validate": "ts-node src/headway-live-analysis.ts",

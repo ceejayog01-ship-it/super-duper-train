@@ -70,3 +70,7 @@ npm run squeeze:analyze -- --symbol EURUSD --timeframe M30
 ```
 
 The only active GitHub Actions workflow is `.github/workflows/headway-ai-schedule.yml`. It can be started manually with **Actions → Yahoo Finance Dual-Strategy Headway Demo Trader → Run workflow**, or it runs on the configured weekday M30 schedule.
+
+## One-BUY / one-SELL selector discovery run
+
+Run **Actions → Headway One-BUY One-SELL Selector Discovery → Run workflow** for the controlled selector test. This workflow uses a shared ledger at `artifacts/selector-discovery/state.json` across OpenRouter and Squeeze Momentum. The first broker-confirmed BUY reserves and consumes the BUY slot; the first broker-confirmed SELL consumes the SELL slot. Further entries in a consumed or uncertain direction are blocked. Once both tickets are confirmed, all new entries are blocked and the authenticated read-only selector discovery runs. The workflow shares the same concurrency group as the scheduled demo trader to prevent overlap. Existing strategy signals, volume/risk validation, ATR-derived Squeeze stops, stop verification, and duplicate-candle handling are retained.
