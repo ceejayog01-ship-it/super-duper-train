@@ -10,7 +10,8 @@
     "ai:headway-validate": "ts-node src/headway-live-analysis.ts",
     "ai:yahoo-validate": "ts-node src/headway-live-analysis.ts",
     "squeeze:analyze": "ts-node src/squeeze-live-analysis.ts",
-    "squeeze:validate": "ts-node src/squeeze-live-analysis.ts"
+    "squeeze:validate": "ts-node src/squeeze-live-analysis.ts",
+    "headway:discover-selectors": "ts-node scripts/discover_headway_selectors.ts"
   },
   "dependencies": {
     "playwright": "^1.48.0",

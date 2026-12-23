@@ -1,0 +1,43 @@
+HEADWAY SELECTOR DISCOVERY + SQUEEZE MASTER SWITCH — CORRECTED UPDATE
+
+INSTALLATION
+Extract/merge this ZIP into the EXISTING repository ROOT. The ZIP paths are already root-relative.
+Do not create an "update" folder and do not upload the enclosing ZIP as a project folder.
+
+Files and exact destinations:
+- .github/workflows/headway-selector-discovery.yml
+- scripts/discover_headway_selectors.ts
+- src/headway-live-analysis.ts
+- src/squeeze-live-analysis.ts
+- src/strategySwitches.ts
+- test/order-guard.test.ts
+- .env.example
+- package.json
+
+The package.json is merged from the supplied project package and adds only:
+  "headway:discover-selectors": "ts-node scripts/discover_headway_selectors.ts"
+It preserves existing scripts and dependencies. package-lock.json does not need changes because no dependency was added.
+
+RUN
+1. Commit all files at the repository root.
+2. GitHub Actions -> Headway Demo Selector Discovery -> Run workflow.
+3. Required GitHub repository secrets: MT5_LOGIN and MT5_PASSWORD.
+4. The workflow checks files, installs dependencies, builds, runs tests, logs into the DEMO terminal and performs read-only DOM inventory.
+5. Download the artifact named headway-selector-discovery-<run id>.
+6. Send dom-inventory.json for selector mapping.
+
+DISCOVERY SAFETY / LIMITS
+- No orders are submitted and no positions are edited.
+- The report includes visible DOM candidates, attributes, outerHTML snippets, frame URLs, and per-frame CSS selector match counts.
+- A candidate marked unique is only unique in its own frame document; it is not automatically confirmed as the required control.
+- Closed shadow roots, canvas controls, and inaccessible cross-origin frames cannot be inspected.
+- Do not enable automated trading until each required selector is mapped to the correct Headway control and tested.
+
+SQUEEZE_ENABLED
+- The Squeeze runner now calls isSqueezeEnabled(process.env) before strategy analysis, browser login, or execution.
+- Only the exact string SQUEEZE_ENABLED=true enables the strategy.
+- Missing, false, or differently-cased values disable it.
+- The existing order-guard test now tests true, false, uppercase TRUE, and missing values, and verifies that the runner calls the gate.
+
+AI SELECTOR PREFLIGHT
+- The AI runner now reports HW_ACCOUNT_EQUITY_SELECTOR plus all nine position-management selector variables in one preflight error.
