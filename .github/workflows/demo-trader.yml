@@ -1,0 +1,179 @@
+name: Yahoo Finance Dual-Strategy Headway Demo Trader
+
+on:
+  workflow_dispatch:
+
+  schedule:
+    - cron: '1,31 * * * 1-5'
+
+concurrency:
+  group: yahoo-headway-dual-strategy-demo
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  trading-cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    env:
+      # DEMO ACCOUNT
+      ACCOUNT_MODE: demo
+      WEB_TERMINAL_URL: https://hw.online/webterminal/mt5-demo/
+      HEADLESS: 'true'
+
+      MT5_LOGIN: ${{ secrets.MT5_LOGIN }}
+      MT5_PASSWORD: ${{ secrets.MT5_PASSWORD }}
+
+      # OPENROUTER
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
+
+      # EXECUTION
+      AI_AUTO_EXECUTE: 'true'
+      SQUEEZE_ENABLED: 'true'
+      SQUEEZE_AUTO_EXECUTE: 'true'
+      ALLOW_ORDERS: 'yes'
+
+      # INSTRUMENTS
+      AI_SYMBOLS: ${{ vars.AI_SYMBOLS || 'EURUSD,GBPUSD,GBPJPY,USDCHF,XAUUSD' }}
+
+      # YAHOO FINANCE
+      YAHOO_TICKER_MAP_JSON: ${{ vars.YAHOO_TICKER_MAP_JSON }}
+      YAHOO_XAUUSD_EXECUTION_COMPATIBLE: 'false'
+      QUOTE_MAX_AGE_MS: '2100000'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-yahoo.txt
+
+      - name: Restore Squeeze Momentum state
+        uses: actions/cache@v4
+        with:
+          path: artifacts/squeeze-state
+          key: squeeze-state-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            squeeze-state-${{ github.ref_name }}-
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+
+          npm ci --no-audit --no-fund
+
+          python -m pip install \
+            --disable-pip-version-check \
+            -r requirements-yahoo.txt
+
+      - name: Build TypeScript
+        run: npm run build
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run DOM tests
+        run: npm run test:dom
+
+      - name: Configure Headway environment
+        env:
+          HW_ENV: ${{ vars.HW_ENV }}
+        run: |
+          set -euo pipefail
+
+          cp .env.example .env
+
+          if [ -n "${HW_ENV:-}" ]; then
+            printf '\n%s\n' "$HW_ENV" >> .env
+          fi
+
+          test -n "$MT5_LOGIN"
+          test -n "$MT5_PASSWORD"
+          test -n "$OPENROUTER_API_KEY"
+
+      - name: Run OpenRouter AI strategy
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          STATUS=0
+          IFS=',' read -ra SYMBOLS <<< "$AI_SYMBOLS"
+
+          for RAW in "${SYMBOLS[@]}"; do
+            SYMBOL="$(echo "$RAW" | xargs | tr '[:lower:]' '[:upper:]')"
+            [ -n "$SYMBOL" ] || continue
+
+            echo "=== OPENROUTER AI: $SYMBOL M30 ==="
+
+            ORDER_SYMBOLS="$SYMBOL" \
+              npm run ai:yahoo-validate -- \
+              --symbol "$SYMBOL" \
+              --timeframe M30 || STATUS=$?
+          done
+
+          exit "$STATUS"
+
+      - name: Run independent Squeeze Momentum strategy
+        if: success()
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          STATUS=0
+          IFS=',' read -ra SYMBOLS <<< "$AI_SYMBOLS"
+
+          for RAW in "${SYMBOLS[@]}"; do
+            SYMBOL="$(echo "$RAW" | xargs | tr '[:lower:]' '[:upper:]')"
+            [ -n "$SYMBOL" ] || continue
+
+            echo "=== SQUEEZE MOMENTUM: $SYMBOL M30 ==="
+
+            npm run squeeze:analyze -- \
+              --symbol "$SYMBOL" \
+              --timeframe M30 || STATUS=$?
+          done
+
+          exit "$STATUS"
+
+      - name: Upload trading reports and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yahoo-headway-trading-cycle-${{ github.run_id }}
+          path: artifacts/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Trading cycle summary
+        if: always()
+        run: |
+          echo "======================================"
+          echo "YAHOO HEADWAY TRADING CYCLE"
+          echo "======================================"
+          echo "Account: DEMO"
+          echo "Market data: Yahoo Finance"
+          echo "AI strategy: OpenRouter"
+          echo "Second strategy: Squeeze Momentum"
+          echo "Execution: Headway"
+          echo "Symbols: $AI_SYMBOLS"
+          echo "Run ID: $GITHUB_RUN_ID"
+          echo "Commit: $GITHUB_SHA"
+          echo "======================================"
