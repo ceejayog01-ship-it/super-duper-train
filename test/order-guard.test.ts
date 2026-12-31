@@ -1,6 +1,5 @@
 import * as assert from 'assert';
 import { loadPolicy } from '../src/policy';
-import { isSqueezeEnabled } from '../src/strategySwitches';
 import { assertOrderAllowed, OrderGuardError, MAX_DUMMY_LOTS, orderExitCode } from '../src/order';
 
 const demo = loadPolicy({});
@@ -44,16 +43,22 @@ assert.ok(/allowExistingSymbolPosition:true/.test(squeezeRunner), 'Squeeze Momen
 assert.ok(!/positions\.length===0/.test(squeezeRunner), 'Squeeze Momentum must not skip a new signal solely because a position already exists');
 console.log('order-guard: new signals allowed alongside existing positions; no timed auto-close; emergency close remains ticket-specific');
 
-// SQUEEZE_ENABLED is implemented in strategySwitches.ts and consumed by the runner.
-// Test the actual imported helper and ensure its guard runs before market analysis.
-// SQUEEZE_ENABLED is a literal, fail-closed master switch.
-assert.strictEqual(isSqueezeEnabled({ SQUEEZE_ENABLED: 'true' } as NodeJS.ProcessEnv), true);
-assert.strictEqual(isSqueezeEnabled({ SQUEEZE_ENABLED: 'false' } as NodeJS.ProcessEnv), false);
-assert.strictEqual(isSqueezeEnabled({ SQUEEZE_ENABLED: 'TRUE' } as NodeJS.ProcessEnv), false);
-assert.strictEqual(isSqueezeEnabled({} as NodeJS.ProcessEnv), false);
+// Squeeze is an independent strategy: its own execution flag controls it,
+// and the removed SQUEEZE_ENABLED master switch must not be required.
 const squeezeSource = fs.readFileSync(require('path').join(__dirname, '../src/squeeze-live-analysis.ts'), 'utf8');
-const switchGuard = squeezeSource.indexOf('if (!isSqueezeEnabled(process.env))');
-const firstAnalysis = squeezeSource.indexOf('runSqueezeMomentum(symbol,timeframe)');
-assert.ok(switchGuard >= 0, 'Squeeze runner must apply the master switch');
-assert.ok(firstAnalysis >= 0 && switchGuard < firstAnalysis, 'SQUEEZE_ENABLED guard must run before market analysis and execution');
-console.log('order-guard: SQUEEZE_ENABLED master-switch unit tests passed');
+assert.ok(!/SQUEEZE_ENABLED|isSqueezeEnabled|strategySwitches/.test(squeezeSource), 'Squeeze runner must not depend on the removed master switch');
+assert.ok(/SQUEEZE_AUTO_EXECUTE\s*===\s*'true'/.test(squeezeSource), 'Squeeze runner must use its own auto-execution flag');
+assert.ok(/runSqueezeMomentum\(symbol,timeframe\)/.test(squeezeSource), 'Squeeze runner must execute its deterministic analysis independently');
+assert.ok(/selectorDiscoveryCanEnter\(recheck\.order\.side\)/.test(squeezeSource), 'Squeeze entries must use the shared direction guard');
+assert.ok(/reserveSelectorDiscoveryEntry\(recheck\.order\.side,\s*'SqueezeMomentum'/.test(squeezeSource), 'Squeeze entries must reserve the shared direction slot');
+console.log('order-guard: Squeeze independence and shared selector-discovery guard assertions passed');
+
+// The controlled workflow must run both runners against one ledger before discovery.
+const workflow = fs.readFileSync(require('path').join(__dirname, '../.github/workflows/headway-selector-discovery.yml'), 'utf8');
+assert.ok(/npm run ai:yahoo-validate/.test(workflow), 'controlled workflow must invoke the OpenRouter execution path');
+assert.ok(/npm run squeeze:analyze/.test(workflow), 'controlled workflow must invoke the Squeeze execution path');
+assert.ok(/SELECTOR_DISCOVERY_STATE_FILE:\s*artifacts\/selector-discovery\/state\.json/.test(workflow), 'both runners must share the same execution ledger');
+assert.ok(/grep -qx 'OpenRouter'/.test(workflow) && /grep -qx 'SqueezeMomentum'/.test(workflow), 'workflow must verify both paths ran before selector discovery');
+assert.ok(!/Run authenticated read-only selector discovery\n\s+if:\s*always\(\)/.test(workflow), 'selector discovery must not run after a failed strategy path');
+assert.ok(/selectorDiscoveryCanEnter\(side\)/.test(runner) && /reserveSelectorDiscoveryEntry\(side,\s*'OpenRouter'/.test(runner), 'OpenRouter entries must use the shared direction guard');
+console.log('order-guard: controlled workflow invokes both guarded strategy paths before selector discovery');
